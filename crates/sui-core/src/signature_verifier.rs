@@ -21,6 +21,7 @@ use sui_types::signature_verification::{
 };
 use sui_types::storage::ObjectStore;
 use sui_types::transaction::{SenderSignedData, TransactionDataAPI};
+use sui_types::zklogin_guardian::GuardianSnapshot;
 use sui_types::{
     committee::Committee,
     crypto::{AuthoritySignInfoTrait, VerificationObligation},
@@ -63,6 +64,7 @@ struct ZkLoginParams {
     pub supported_providers: Vec<OIDCProvider>,
     /// The environment (prod/test) the code runs in. It decides which verifying key to use in fastcrypto.
     pub env: ZkLoginEnv,
+    pub zklogin_v2_auth: bool,
     /// Flag to determine whether legacy address (derived from padded address seed) should be verified.
     pub verify_legacy_zklogin_address: bool,
     // Flag to determine whether zkLogin inside multisig is accepted.
@@ -92,6 +94,7 @@ impl SignatureVerifier {
         metrics: Arc<SignatureVerifierMetrics>,
         supported_providers: Vec<OIDCProvider>,
         zklogin_env: ZkLoginEnv,
+        zklogin_v2_auth: bool,
         verify_legacy_zklogin_address: bool,
         accept_zklogin_in_multisig: bool,
         accept_passkey_in_multisig: bool,
@@ -122,6 +125,7 @@ impl SignatureVerifier {
             zk_login_params: ZkLoginParams {
                 supported_providers,
                 env: zklogin_env,
+                zklogin_v2_auth,
                 verify_legacy_zklogin_address,
                 accept_zklogin_in_multisig,
                 accept_passkey_in_multisig,
@@ -159,12 +163,15 @@ impl SignatureVerifier {
         self.jwks.read().clone()
     }
 
-    // For each required signer in the transaction, returns the signature index and
-    // version of the AddressAliases object used to verify it.
-    pub fn verify_tx_with_current_aliases(
+    /// Return each signer's signature index and alias version, plus the shared
+    /// guardian registry version if any signature required an enclave.
+    pub fn verify_tx_with_claims(
         &self,
         signed_tx: &SenderSignedData,
-    ) -> SuiResult<NonEmpty<(u8, Option<SequenceNumber>)>> {
+    ) -> SuiResult<(
+        NonEmpty<(u8, Option<SequenceNumber>)>,
+        Option<SequenceNumber>,
+    )> {
         let mut alias_versions_by_signer = Vec::new();
         let mut aliases = Vec::new();
 
@@ -200,7 +207,16 @@ impl SignatureVerifier {
         }
 
         // Verify and get the signature indices for each required signer.
-        let sig_indices = self.verify_tx(signed_tx, &alias_versions_by_signer, aliases)?;
+        let mut guardian = None;
+        for signature in signed_tx.tx_signatures() {
+            if signature.uses_guardian()? {
+                guardian = Some(GuardianSnapshot::load(&self.object_store)?);
+                break;
+            }
+        }
+        let guardian_version = guardian.as_ref().map(|g| g.version);
+        let sig_indices =
+            self.verify_tx(signed_tx, &alias_versions_by_signer, aliases, guardian)?;
 
         // Combine signature indices with alias versions.
         let result: Vec<(u8, Option<SequenceNumber>)> = sig_indices
@@ -208,11 +224,20 @@ impl SignatureVerifier {
             .zip_eq(alias_versions_by_signer.into_iter().map(|(_, seq)| seq))
             .collect();
 
-        Ok(NonEmpty::from_vec(result).expect("must have at least one required_signer"))
+        Ok((
+            NonEmpty::from_vec(result).expect("must have at least one required_signer"),
+            guardian_version,
+        ))
     }
 
     pub fn verify_tx_require_no_aliases(&self, signed_tx: &SenderSignedData) -> SuiResult {
-        let current_aliases = self.verify_tx_with_current_aliases(signed_tx)?;
+        let (current_aliases, guardian) = self.verify_tx_with_claims(signed_tx)?;
+        if guardian.is_some() {
+            return Err(SuiErrorKind::InvalidRequest(
+                "guardian signature requires a consensus claim".into(),
+            )
+            .into());
+        }
         for (_, version) in current_aliases {
             if version.is_some() {
                 return Err(SuiErrorKind::AliasesChanged.into());
@@ -224,20 +249,25 @@ impl SignatureVerifier {
     fn verify_tx(
         &self,
         signed_tx: &SenderSignedData,
-        alias_versions: &Vec<(SuiAddress, Option<SequenceNumber>)>,
+        alias_versions: &[(SuiAddress, Option<SequenceNumber>)],
         aliased_addresses: Vec<(SuiAddress, NonEmpty<SuiAddress>)>,
+        guardian: Option<GuardianSnapshot>,
     ) -> SuiResult<Vec<u8>> {
-        let digest = signed_tx.full_message_digest_with_alias_versions(alias_versions);
+        let digest = signed_tx.full_message_digest_with_verification_versions(
+            alias_versions,
+            guardian.as_ref().map(|g| g.version),
+        );
 
         if let Some(indices) = self.signed_data_cache.get_cached(&digest) {
             return Ok(indices);
         }
 
         let jwks = self.jwks.read().clone();
-        let verify_params = VerifyParams::new(
+        let mut verify_params = VerifyParams::new(
             jwks,
             self.zk_login_params.supported_providers.clone(),
             self.zk_login_params.env,
+            self.zk_login_params.zklogin_v2_auth,
             self.zk_login_params.verify_legacy_zklogin_address,
             self.zk_login_params.accept_zklogin_in_multisig,
             self.zk_login_params.accept_passkey_in_multisig,
@@ -248,6 +278,7 @@ impl SignatureVerifier {
         .with_mldsa65_in_multisig(self.zk_login_params.accept_mldsa65_in_multisig)
         .with_secp256r1_strict_public_keys(self.zk_login_params.secp256r1_strict_public_keys)
         .with_strict_multisig_signature_count(self.zk_login_params.strict_multisig_signature_count);
+        verify_params.guardian = guardian;
         let indices = verify_sender_signed_data_message_signatures(
             signed_tx,
             self.committee.epoch(),

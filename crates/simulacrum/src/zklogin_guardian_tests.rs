@@ -334,11 +334,16 @@ fn expected_keys(occupied: &[(usize, &[u8])]) -> Vec<Option<Vec<u8>>> {
 }
 
 fn active_enclave_keys(sim: &Simulacrum<StdRng>, registry: ObjectArg) -> Vec<Option<Vec<u8>>> {
-    let state = SimulatorStore::get_object(sim.store(), &registry.id()).unwrap();
-    let (id, version): (ObjectID, u64) =
-        bcs::from_bytes(state.data.try_as_move().unwrap().contents()).unwrap();
-    assert_eq!(version, 1);
-    sui_types::dynamic_field::get_dynamic_field_from_store(sim.store(), id, &version).unwrap()
+    use sui_types::zklogin_guardian::{GuardianSnapshot, guardian_object_id};
+    assert_eq!(registry.id(), guardian_object_id());
+    let snapshot = GuardianSnapshot::load(sim.store()).unwrap();
+    assert_eq!(
+        snapshot.version,
+        SimulatorStore::get_object(sim.store(), &registry.id())
+            .unwrap()
+            .version()
+    );
+    snapshot.active_enclave_public_keys
 }
 
 fn set_policy(sim: &mut Simulacrum<StdRng>, operator: SuiAddress, approved_pcrs: PcrMeasurements) {

@@ -627,10 +627,13 @@ struct FeatureFlags {
     // Enable zklogin auth
     #[serde(skip_serializing_if = "is_false")]
     zklogin_auth: bool,
-    // DEPRECATED: zkLogin V1 now verifies V1 proofs only, and V2 will use a standalone
+    // DEPRECATED: zkLogin V1 now verifies V1 proofs only, and V2 uses a standalone
     // authenticator. Kept for historical protocol config snapshots.
     #[serde(skip_serializing_if = "is_zero")]
     zklogin_circuit_mode: u64,
+    // Enable versioned zkLogin authenticators (flag 0x08).
+    #[serde(skip_serializing_if = "is_false")]
+    zklogin_v2_auth: bool,
     // How we order transactions coming out of consensus before sending to execution.
     #[serde(skip_serializing_if = "ConsensusTransactionOrdering::is_none")]
     consensus_transaction_ordering: ConsensusTransactionOrdering,
@@ -5312,6 +5315,8 @@ impl ProtocolConfig {
                 148 => {
                     if chain != Chain::Mainnet && chain != Chain::Testnet {
                         cfg.feature_flags.validator_pq_pubkeys = true;
+                        cfg.feature_flags.zklogin_circuit_mode = 0;
+                        cfg.feature_flags.zklogin_v2_auth = true;
                         cfg.zklogin_guardian = Some(ZkLoginGuardianPolicy {
                             operator: AccountAddress::from_hex_literal(
                                 "0xb92a037c9e0d6c822b13623f9fe43c4261a5edfc3dc10753096e755fbc1c9293",
@@ -5883,8 +5888,10 @@ mod test {
         for chain in [Chain::Unknown, Chain::Mainnet, Chain::Testnet] {
             let v147 = ProtocolConfig::get_for_version(ProtocolVersion::new(147), chain);
             assert!(v147.zklogin_guardian_policy().is_none());
+            assert!(!v147.zklogin_v2_auth());
 
             let v148 = ProtocolConfig::get_for_version(ProtocolVersion::new(148), chain);
+            assert_eq!(v148.zklogin_v2_auth(), chain == Chain::Unknown);
             assert_eq!(
                 v148.zklogin_guardian_policy().is_some(),
                 chain == Chain::Unknown

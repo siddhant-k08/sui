@@ -107,6 +107,7 @@ mod transfer;
 mod tx_context;
 mod types;
 mod validator;
+mod zklogin_guardian;
 
 // TODO: remove in later PRs once we define the proper cost of native functions
 const DEFAULT_UNUSED_TX_CONTEXT_ENTRY_COST: u64 = 10;
@@ -1475,6 +1476,11 @@ pub fn all_natives(silent: bool, protocol_config: &ProtocolConfig) -> NativeFunc
             "protocol_config",
             "is_feature_enabled",
             make_native!(protocol_config::is_feature_enabled),
+        ),
+        (
+            "zklogin_guardian",
+            "operator_policy",
+            make_native!(zklogin_guardian::operator_policy),
         ),
         (
             "vdf",

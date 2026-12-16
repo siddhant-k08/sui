@@ -304,7 +304,8 @@ pub struct ZkLoginPublicIdentifierV2(Vec<u8>);
 impl From<sui_sdk_types::VersionedZkLoginPublicIdentifier> for ZkLoginPublicIdentifierV2 {
     fn from(value: sui_sdk_types::VersionedZkLoginPublicIdentifier) -> Self {
         let sui_sdk_types::VersionedZkLoginPublicIdentifier::V2(id) = value;
-        let mut bytes = vec![2, id.iss().len() as u8];
+        // 0x00 is the BCS variant index of VersionedZkLoginAuthenticator::V2.
+        let mut bytes = vec![0x00, id.iss().len() as u8];
         bytes.extend_from_slice(id.iss().as_bytes());
         bytes.push(id.second_signature_kind as u8);
         bytes.extend_from_slice(&id.address_seed_sha256);
@@ -320,7 +321,7 @@ impl From<ZkLoginPublicIdentifierV2> for sui_sdk_types::VersionedZkLoginPublicId
 
 impl ZkLoginPublicIdentifierV2 {
     fn from_bytes(bytes: &[u8]) -> FastCryptoResult<Self> {
-        let [2, len, rest @ ..] = bytes else {
+        let [0x00, len, rest @ ..] = bytes else {
             return Err(FastCryptoError::InvalidInput);
         };
         if rest.len() != *len as usize + 33 {
